@@ -422,8 +422,9 @@ lmm_pheno_prot_adj_covar <- function(d_wide, pheno, prot, ph, covariates, scale 
   }
   
   covariate_names <- colnames(covariates)[! colnames(covariates) %in% c("SampleID", "ID", "TP", "phase")]
-  if ("batch" %in% colnames(d_subs)){
-    if (table(na.omit(d_subs)$batch)["batch1"] == 0) covariate_names = covariate_names[covariate_names != "batch"]
+  if ("batch" %in% covariate_names &&
+      dplyr::n_distinct(d_subs$batch) < 2L) {
+    covariate_names <- setdiff(covariate_names, "batch")
   }
 
   if (longitudinal){
@@ -436,6 +437,10 @@ lmm_pheno_prot_adj_covar <- function(d_wide, pheno, prot, ph, covariates, scale 
     } else if (adjust_timepoint == 'none') {
       fo_lmm <- as.formula(paste("prot ~ pheno +", paste(covariate_names, collapse = "+"), "+ (1|ID)"))
       fo_lmm_base <- as.formula(paste("prot ~ ", paste(covariate_names, collapse = "+"), "+ (1|ID)"))
+    } else if (adjust_timepoint == 'factor') {
+      d_subs$TP_factor <- as.factor(d_subs$TP)
+      fo_lmm <- as.formula(paste("prot ~ pheno + TP_factor+", paste(covariate_names, collapse = "+"), "+ (1|ID)"))
+      fo_lmm_base <- as.formula(paste("prot ~ TP_factor+", paste(covariate_names, collapse = "+"), "+ (1|ID)"))
     } else {
       stop ("Wrong adjust_timepoint argument. Should be one of cubic, linear or none.")
     }
@@ -488,6 +493,40 @@ lmm_prot_tp_interaction_pheno_adj_covar <- function(d_wide, pheno, prot, ph, cov
   pval <- an$`Pr(>Chisq)`[2]
   
   return( pval)
+}
+
+# Run the association, splitting the effect within women from between women effect
+lmm_pheno_prot_within_between <- function(d_wide, pheno, prot, ph, covariates, scale = FALSE, adjust_phase = FALSE) {
+  covariates <- select(covariates, -any_of("SampleID"))
+  covars_ids  <- intersect(c("ID", "TP", "phase"), names(covariates))   
+  covar <- setdiff(names(covariates), c("ID", "TP", "phase"))
+  
+  d <- d_wide %>%
+    select(SampleID, ID, any_of(c("TP", "phase")), y = all_of(prot)) %>%
+    inner_join(select(pheno, SampleID, x = all_of(ph)), by = "SampleID") %>%
+    inner_join(covariates, by = covars_ids) %>%
+    na.omit()
+  
+  if (scale) d <- mutate(d, across(c(y, x), ~ as.numeric(scale(.x))))
+  
+  d <- d %>%
+    group_by(ID) %>%
+    mutate(x_between = mean(x), x_within = x - x_between) %>%
+    ungroup()
+  
+  covar <- covar[sapply( d[covar], function(v) n_distinct(v) > 1 )]   # drop covariates with a single value
+  if (adjust_phase) {
+    tp <- intersect(c("phase", "TP"), names(d))[1]
+    covar <- c(covar, paste0("factor(", tp, ")"))
+  }
+  
+  fit <- lmer(reformulate(c("x_within", "x_between", covar, "(1 | ID)"), response = "y"), data = d)
+  coefs  <- summary(fit)$coefficients[c("x_within", "x_between"), ]
+  
+  data.frame(term = c("within", "between"),
+             estimate = coefs[, "Estimate"], se = coefs[, "Std. Error"],
+             tval = coefs[, "t value"], pval = coefs[, "Pr(>|t|)"],
+             n = nrow(d), n_samples = n_distinct(d$ID), issingular = isSingular(fit))
 }
 
 # compare GAM and LMM
@@ -847,14 +886,20 @@ scale_this <- function(x){
 #' @param data data frame to regress covariates from
 #' @param covar_data data frame with covariates to regress
 #' @param covars_longitudinal Logical. True if there are repeated measures
-#' @param keep_scale Logical. True if we want to keep the original scale after adjustment
 
-regress_covariates_lmm_phase <- function(data, covar_data, covars_longitudinal = T, keep_scale = F){
+regress_covariates_lmm_phase <- function(data, covar_data, covars_longitudinal = T, keep_feaure_mean = F){
+  # handle visit column
+  visit_col = F
+  if (! "TP" %in% colnames(data) && "visit" %in% colnames(data)){
+    data <- data %>% rename(TP = visit)
+    visit_col = T
+  }
   # if data has phases instead of visits convert phase letter into phase number
   phases = F
   if(! "TP" %in% colnames(data) & "phase" %in% colnames(data)){
     phases = T
     cat("Working with phases not visit numbers!\n")
+    data$phase <- relevel( factor(data$phase, levels = c("F", "O", "EL", "LL")), ref = "F" )
     data$TP <- as.numeric(data$phase)
     data$phase <- NULL
   }
@@ -862,16 +907,14 @@ regress_covariates_lmm_phase <- function(data, covar_data, covars_longitudinal =
   if (!"SampleID" %in% colnames(covar_data) && covars_longitudinal) {
     covar_data$SampleID <- paste0(covar_data$ID, "_", covar_data$TP)
   }
+  if (covars_longitudinal) covar_data$ID <- NULL
   
   d_adj <- data[,c("SampleID", "ID", "TP")]
   
-  #data[,"TP"] <- NULL
-  #covar_data[,"TP"] <- NULL
-  
-  covar_names = setdiff(colnames(covar_data), c("SampleID", "ID", "TP", "phase"))
+  covar_names = setdiff(colnames(covar_data), c("SampleID", "ID", "TP", "phase", "visit"))
   all_pheno = setdiff(colnames(data), c("SampleID", "ID", "TP", "phase"))
   
-  cat("Adjusting for the following base covariates: ", covar_names, "\n")
+  cat("Adjusting for the following covariates: ", covar_names, "\n")
   cnt <- 1
   for (ph in all_pheno){
     #print(ph)
@@ -899,36 +942,30 @@ regress_covariates_lmm_phase <- function(data, covar_data, covars_longitudinal =
       )
     ]
     
+    if (length(valid_covars) == 0L) {
+      stop("No valid covariates for phenotype ", ph, ", exiting!", call. = FALSE)
+    }
+      
     repeated_measurements <- anyDuplicated(subs$ID) > 0
     
     if (!repeated_measurements) { # if no repeated measurements
-      
       fo_lm <- as.formula(paste("pheno ~ ", paste(valid_covars, collapse = "+")))
       lm_fit <- lm(fo_lm, data = subs)
-      prediction <- predict(model)
+      prediction <- predict(lm_fit)
+      intercept <- unname(coef(lm_fit)["(Intercept)"])
       
     } else { # if repeated measurements
-      
       fo_lmm <- as.formula(paste("pheno ~ ", paste(valid_covars, collapse = "+"), "+ (1|ID)"))
       lmm_fit <- lmer(fo_lmm, data = subs)
       prediction <- lme4:::predict.merMod(lmm_fit, re.form = NA)
-      #if (!keep_scale){
-      #  subs[,ph] <- subs$pheno - lme4:::predict.merMod(lmm_fit, re.form = NA)
-      #} else { # keep the original scale and global mean
-      #  intercept <- fixef(lmm_fit)[1]
-      #  predicted <- lme4:::predict.merMod(lmm_fit, re.form = NA)
-      #  subs[,ph] <- subs$pheno - (predicted - intercept)
-      #}
-    }
+      intercept <- unname(lme4::fixef(lmm_fit)["(Intercept)"])
+    } 
     
-    if (keep_scale) {
-      # Subtract fixed covariate variation but preserve the original mean of this protein in the analysed samples
+    if (keep_feaure_mean){ # remove fixed covar contribution, preserve feature mean
       subs[,ph] <- subs$pheno - prediction + mean(prediction)
-      
-    } else {
-      
-      # Fixed-effects-adjusted, approximately centered values
-      subs[,ph] <- subs$pheno - prediction
+    } 
+    else { # remove covar contribution, but preserve the intercept
+      subs[[ph]] <- subs$pheno - prediction + intercept
     }
     
     d_adj <- left_join(d_adj, subs[, c("SampleID", ph)], by = "SampleID")
@@ -937,6 +974,8 @@ regress_covariates_lmm_phase <- function(data, covar_data, covars_longitudinal =
   if(phases){
     cat ("renaming TP to phase\n")
     d_adj <- rename_TP_to_phase(d_adj)
+  } else if(visit_col){
+    d_adj <- d_adj %>% rename(visit = TP)
   }
   
   return(d_adj)
@@ -1550,3 +1589,75 @@ rename_p4_e2 <- function(vector){
   vector <- gsub("^PROG$","P4", vector)
   return(vector)
 }
+
+
+rename_samples_use_phases <- function(phases_fname, phenotypes){
+  phases <- read.delim(phases_fname, as.is = T, check.names = F, sep = ",")
+  
+  phases <- unique(phases) %>%
+    mutate(
+      phase_name = case_when(
+        Phase == 1 ~ "F",
+        Phase == 2 ~ "O",
+        Phase == 3 ~ "EL",
+        Phase == 4 ~ "LL",
+        .default = "other"
+      ),
+      ID = gsub("_.*","", Code),
+      SampleID_new = paste0(ID, "_", phase_name)
+    )
+  
+  # check the inpute phenotype 
+  input_is_df <- is.data.frame(phenotypes)
+  
+  if (input_is_df) {
+    d <- phenotypes
+  } else {
+    d <- read.delim(phenotypes, as.is = TRUE, check.names = FALSE, sep = "\t")
+  }
+  
+  if ("Code" %in% names(d))  names(d)[names(d) == "Code"] <- "SampleID"
+  
+  d <- d %>% mutate(across(where(~ n_distinct(.x, na.rm = TRUE) == 2), as.factor))
+  
+  cat("Number of samples in the phenotype file:", nrow(d), "\n")
+  cat("Number of samples in the phase file:", nrow(phases), "\n")
+  cat("Number of overlapping samples:", length(intersect(d$SampleID, phases$Code)), "\n")
+  
+  d_phases <- inner_join(phases[,c("Code", "SampleID_new")], d, by = c("Code" = "SampleID"))
+  cat("Samples missing from the phase file:", d$SampleID[!d$SampleID %in% d_phases$Code], "\n")
+  d_phases$Code <- NULL
+  d_phases$ID = NULL
+  
+  special      <- c("batch", "Bristol_stool_scale")
+  first_non_na <- function(x) dplyr::first(x[!is.na(x)], default = NA)
+  mean_or_na   <- function(x) if (all(is.na(x))) NA_real_ else mean(x, na.rm = TRUE)
+  
+  d_avg <- d_phases %>%
+    select(-any_of(c("TP", "visit"))) %>%
+    group_by(SampleID_new) %>%
+    summarise(
+      across(where(is.numeric) & !any_of(special), mean_or_na),
+      across(!where(is.numeric) & !any_of(special), first_non_na),
+      across(any_of("batch"),
+             ~ if (any(.x == "batch2", na.rm = TRUE)) "batch2" else as.character(first_non_na(.x))),
+      across(any_of("Bristol_stool_scale"),
+             ~ if (any(.x == "Normal stools", na.rm = TRUE)) "Normal stools" else as.character(first_non_na(.x))),
+      .groups = "drop"
+    ) %>%
+    rename(SampleID = SampleID_new)
+  
+  length(unique(gsub("_.*","",(d_avg$SampleID))))
+  #colnames(d_avg) <- gsub("^BES$", "17BES", colnames(d_avg))
+
+  cat("Number of per phase samples in the final file:", nrow(d_avg), "\n")
+  if (!input_is_df) {
+    write.table(d_avg, file = paste0(gsub("\\.txt(\\.gz)?$","", phenotypes), ".phase_avg.txt"), quote = F, sep = "\t", row.names = FALSE)
+    return(NULL)
+  }
+  return(d_avg)
+}
+
+
+
+

@@ -1,10 +1,7 @@
 my_colors <- c("#eddb6d", "#ed9f47", "#4b9aaf", "#3a6887")
-setwd("/Users/Dasha/work/Sardinia/W4H/olink/all_batches/")
-source("/Users/Dasha/work/Sardinia/W4H/olink/scripts/utility_functions.R")
+my_colors2 <- c("#41afaa", "#466eb4", "#00a0e1", "#e6a532", "#d7642c", "#af4b91")
 
 library(ggplot2)
-library(ggExtra)
-library(rmcorr)
 library(dplyr)
 library(lme4)
 library(grid)
@@ -15,12 +12,20 @@ library(patchwork)
 library(ggrepel)
 
 set.seed(123)
-
 theme_set(theme_bw(base_size = 12))
+
+# determine the base dir
+script_path <- rstudioapi::getSourceEditorContext()$path
+script_dir <- dirname(script_path)
+base_dir <- file.path(dirname(script_dir), "all_batches")
+base_dir
+setwd(base_dir)
+
+source(paste0(script_dir,"/utility_functions.R"))
 
 out_basedir <- "results/primary_analysis_250926/"
 
-d_wide <- read.delim("data/olink_all_batches.lod150_wide_rm_outliers_4sd.adj_technical.phase_avg.txt.gz", as.is = T, check.names = F, sep = "\t")
+d_wide <- read.delim("data/per_phase/olink_all_batches.lod150_wide_rm_outliers_4sd.adj_technical.151026.phase_avg.txt.gz", as.is = T, check.names = F, sep = "\t")
 #d_wide <- read.delim("data/olink_all_batches.lod150_wide_rm_outliers_4sd.phase_avg.txt.gz", as.is = T, check.names = F, sep = "\t")
 
 d_wide <- d_wide %>% 
@@ -29,7 +34,7 @@ d_wide <- d_wide %>%
   ) %>% 
   select(SampleID, ID, phase, everything())
 
-all_covariates <- read.delim("results/covariates_olink_all_batches.phase_avg.txt", sep = "\t", check.names = F, as.is = T)
+all_covariates <- read.delim("data/per_phase/covariates_olink_all_batches.151026.phase_avg.txt.gz", sep = "\t", check.names = F, as.is = T)
 
 all_covariates <- all_covariates %>% 
   mutate( ID = sub("_.*", "", SampleID), 
@@ -56,7 +61,7 @@ explore_ht_prots <- all_prots[! all_prots %in% shared_prots]
 
 # Make a dataframe with proteins adjusted for all covariates per visit
 joined_data <- full_join(covariates[,c("SampleID", "ID", "phase", covariate_names)], d_wide, by = c("SampleID", "ID", "phase"))
-d_wide_adj_covar <- read.delim("data/olink_all_batches.lod150_wide_rm_outliers_4sd.adj_all_covars.phase_avg.txt", as.is = T, check.names = F, sep = "\t")
+d_wide_adj_covar <- read.delim("data/per_phase/olink_all_batches.lod150_wide_rm_outliers_4sd.adj_all_covars.151026.phase_avg.txt.gz", as.is = T, check.names = F, sep = "\t")
 d_wide_adj_covar <- d_wide_adj_covar %>% 
   mutate( ID = sub("_.*", "", SampleID), 
           phase = relevel( factor(sub(".*_", "", SampleID), levels = c("F", "O", "EL", "LL")), ref = "F" )
@@ -65,7 +70,7 @@ d_wide_adj_covar <- d_wide_adj_covar %>%
 
 
 # make a joined data without any covariate adjustment
-d_wide_noadj <- read.delim("data/olink_all_batches.lod150_wide_rm_outliers_4sd.phase_avg.txt.gz", as.is = T, check.names = F, sep = "\t")
+d_wide_noadj <- read.delim("data/per_phase/olink_all_batches.lod150_wide_rm_outliers_4sd.151026.phase_avg.txt.gz", as.is = T, check.names = F, sep = "\t")
 
 d_wide_noadj <- d_wide_noadj %>% 
   mutate( ID = sub("_.*", "", SampleID), 
@@ -76,7 +81,9 @@ d_wide_noadj <- d_wide_noadj %>%
 joined_data_noadj <- full_join(covariates, d_wide_noadj, by = c("SampleID", "ID", "phase"))
 
 
-
+b1_samples = all_covariates[all_covariates$batch == 'batch1',]$SampleID
+b2_samples = all_covariates[all_covariates$batch == 'batch2',]$SampleID
+b3_samples = all_covariates[all_covariates$batch == 'batch3',]$SampleID
 
 #joined_data_adj_covar <- full_join(covariates, d_wide_adj_covar, by = c("SampleID") )
 
@@ -451,24 +458,35 @@ for (prot in all_prots){
 close(pb)
 
 gam_res_prot_tp <- bind_rows(gam_res_list) %>%
-  mutate(BH_pval = p.adjust(gam_pval, method = 'BH')) %>%
-  mutate(BH_lmm_pval = p.adjust(lmm_pval, method = 'BH')) %>%
-  relocate(BH_pval, .after = gam_pval) %>%
-  relocate(BH_lmm_pval, .after = lmm_pval) %>%
+  mutate(gam_BH_pval = p.adjust(gam_pval, method = 'BH')) %>%
+  mutate(lmm_BH_pval = p.adjust(lmm_pval, method = 'BH')) %>%
+  relocate(gam_BH_pval, .after = gam_pval) %>%
+  relocate(lmm_BH_pval, .after = lmm_pval) %>%
   arrange(gam_pval) %>%
   mutate(gam_edf_round = round(gam_edf))
 
-signif = gam_res_prot_tp[gam_res_prot_tp$BH_pval < 0.05,]
+signif = gam_res_prot_tp[gam_res_prot_tp$gam_BH_pval < 0.05,]
 cat ("Number of proteins that change significantly with time:", nrow(signif), "\n")
 cat("Of them, the number of proteins with a non-linear change: ", nrow(signif[signif$gam_edf_round > 1,]), "\n")
 cat("Of them, the number of proteins showing a significant association with time also in LMMs:", nrow(signif[signif$lmm_BH_pval < 0.05,]))
 
 write.table(gam_res_prot_tp, file = paste0(out_basedir, "/prot_vs_tp_gam.txt"), quote = F, sep = "\t", row.names = F)
 
+# compare with previous results
+gam_res_prot_tp_b12 <- fread("../batch12/results12/intensity_all_prots_220526/prot_vs_tp_gam.txt", data.table = F, sep = "\t")
+cmp <- inner_join(gam_res_prot_tp, gam_res_prot_tp_b12, by = "prot", suffix = c(".b123", ".b12"))
+cmp$signif.b12 <- cmp$gam_BH_pval.b12 < 0.05
+cmp$signif.b123 <- cmp$gam_BH_pval.b123 < 0.05
+ggplot(cmp, aes(x = -log10(gam_pval.b123), y = -log10(gam_pval.b12), color = interaction(signif.b12, signif.b123))) + 
+  geom_point() + scale_color_manual(values = my_colors2)
+
+table(cmp[,c("signif.b12", "signif.b123")])
+ggplot(d_wide_adj_covar, aes(x = phase, y = ENAH)) + geom_jitter() + geom_smooth(method = 'gam')
 ####################NULL################################################################################
 # Cluster longitudinal trajectories: GAM
 ################################################################################
-
+gam_res_prot_tp <- fread(paste0(out_basedir, "/prot_vs_tp_gam.txt"), data.table = F, sep = "\t")
+signif = gam_res_prot_tp[gam_res_prot_tp$gam_BH_pval < 0.05,]
 n_points = 100
 
 # Take only significant non-linear trajectories:

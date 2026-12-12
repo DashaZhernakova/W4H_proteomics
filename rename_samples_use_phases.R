@@ -42,7 +42,7 @@ if (!covariates_file) {
   d_avg <- d_phases %>%
     group_by(SampleID_new) %>%
     summarise(
-      across(where(is.numeric), ~ mean(., na.rm = TRUE)),  # Average numeric columns
+      across(where(is.numeric), ~ if(all(is.na(.x))) NA_real_ else mean(., na.rm = TRUE)),  # Average numeric columns
       .groups = 'drop'
     )
 } else {
@@ -51,9 +51,10 @@ d_avg <- d_phases %>%
   summarise(
     across(where(is.numeric), ~ mean(., na.rm = TRUE)),  # Average numeric columns
     # First value for all non-numeric columns except batch
-    across(!where(is.numeric) & !all_of("batch"), ~ first(.x[!is.na(.x)], default = NA)),
+    across(!where(is.numeric) & !all_of("batch") & !all_of("Bristol_stool_scale"), ~ first(.x[!is.na(.x)], default = NA)),
     # Special handling for batch
     batch = ifelse(any(batch == "batch2"), "batch2", first(batch) ),
+    Bristol_stool_scale = ifelse(any(Bristol_stool_scale == "Normal stools"), "Normal stools", first(Bristol_stool_scale) ),
     .groups = "drop"
   )
 }
@@ -61,5 +62,6 @@ colnames(d_avg)[1] <- "SampleID"
 length(unique(gsub("_.*","",(d_avg$SampleID))))
 colnames(d_avg) <- gsub("^BES$", "17BES", colnames(d_avg))
 d_avg$TP <- NULL
+d_avg$visit <- NULL
 write.table(d_avg, file = paste0(gsub("\\.txt(\\.gz)?$","", fname), ".phase_avg.txt"), quote = F, sep = "\t", row.names = FALSE)
 

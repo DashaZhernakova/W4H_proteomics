@@ -7,30 +7,46 @@ library(tidyr)
 library(patchwork)
 library(data.table)
 library(tibble)
+library(rstudioapi)
+library(ggrepel)
+
 set.seed(123)
-setwd("/Users/Dasha/work/Sardinia/W4H/olink/batch3/data/")
+
+# determine the base dir
+script_path <- rstudioapi::getSourceEditorContext()$path
+script_dir <- dirname(script_path)
+base_dir <- file.path(dirname(script_dir), "batch3", "data")
+base_dir
+setwd(base_dir)
 
 outfile_base = "olink_batch3."
 
 ###
 ### Batch3 read and QC
 ###
-# read both CVD and INF panel files removing failed samples
-b3 <- read_NPX("Q-08153_NPX_2026-09-10.parquet") 
+
+b3 <- read_NPX("Q-08153_NPX_2026-10-08.parquet") 
 
 # add a batch3 suffix to control samples
 b3$SampleID <- ifelse(b3$SampleType != "SAMPLE", paste0(b3$SampleID, "_batch3"), b3$SampleID)
+
+# Fix the sample swap
+b3$SampleID <- dplyr::recode(
+  b3$SampleID,
+  "143_2" = "142_2",
+  "142_2" = "143_2"
+)
 
 b3$geo <- "Trieste"
 b3[startsWith(b3$SampleID, "S"), "geo"] <- "Sardinia"
 b3[startsWith(b3$SampleID, "B"), "geo"] <- "Bologna"
 
-# Generate check log
-check_log_b3 <- OlinkAnalyze::check_npx(
-  df = b3
-)
+table(unique(b3[, c("Assay","AssayQC", "Normalization")])[,c("AssayQC", "Normalization")])
 
-b3_clean <- OlinkAnalyze::clean_npx(
+# Generate check log
+check_log_b3 <- check_npx(df = b3)
+
+b3_clean <- clean_npx(
   df = b3,
   # remove control assays
   remove_control_assay = TRUE,
@@ -42,16 +58,14 @@ b3_clean <- OlinkAnalyze::clean_npx(
 )
 
 # Generate check log on cleaned data
-check_log_b3_clean <- OlinkAnalyze::check_npx(
-  df = b3_clean
-)
+check_log_b3_clean <- check_npx(df = b3_clean)
 
 length(unique(b3_clean$SampleID))
 # [1] 198
 length(unique(b3_clean$Assay))
 # [1] 5387
 
-# add LOD
+# add fixed LOD
 b3_clean <- olink_lod(b3_clean,
                      lod_method = "FixedLOD",
                      lod_file_path = "../../batch12/data/Explore HT_Fixed LOD.csv",
@@ -112,12 +126,10 @@ cat("Batch 3: number of proteins:", length(unique(b3_clean$Assay)), "\n")
 ###
 b2 <- read_NPX("../../batch12/data/Q-08152_NPX_2025-09-17.parquet")
 
-check_log_b2 <- OlinkAnalyze::check_npx(
-  df = b2
-)
+check_log_b2 <- check_npx(df = b2)
 
 # Add LOD
-b2 <- OlinkAnalyze::olink_lod(b2,
+b2 <- olink_lod(b2,
                               lod_method = "FixedLOD",
                               lod_file_path = "../../batch12/data/Explore HT_Fixed LOD.csv",
                               check_log = check_log_b2)
@@ -140,9 +152,7 @@ b2_clean <- OlinkAnalyze::clean_npx(
 )
 
 # Generate check log on cleaned data
-check_log_b2_clean <- OlinkAnalyze::check_npx(
-  df = b2_clean
-)
+check_log_b2_clean <- check_npx(df = b2_clean)
 
 length(unique(b2_clean$SampleID))
 # [1] 344
@@ -202,14 +212,18 @@ b2_before_br <- b2_clean |>
 b3_log <- check_npx(b3_before_br)
 b2_log <- check_npx(b2_before_br)
 
+b3_check_log_pc <- check_npx(
+  df = b3_before_br,
+  preferred_names = c("quant" = "PCNormalizedNPX")
+)
 ### PCA plot and check 
 pca_b3 <- olink_pca_plot(df = b3_before_br,
                          color_g = "Type",
                          quiet = TRUE,
-                         check_log = b3_log) 
+                         check_log = b3_log
+                        ) 
 pca_b3_geo <- olink_pca_plot(df = b3_before_br,
                          color_g = "geo",
-                         quiet = TRUE,
                          check_log = b3_log) 
 pca_b2 <- olink_pca_plot(df = b2_before_br,
                          color_g = "Type",
@@ -222,6 +236,14 @@ pca_b2_geo <- olink_pca_plot(df = b2_before_br,
 
 outliers = pca_b3[[1]]@data[pca_b3[[1]]@data$PCY > 0.1,]$SampleID
 
+olink_qc_plot(
+  df = b3_before_br,
+  color_g = "geo",
+  label_outliers = T,
+  check_log = b3_log,
+  IQR_outlierDef = 4
+)
+
 npx_df <- bind_rows(b3_before_br[b3_before_br$OlinkID %in% overlapping_prots,], 
                     b2_before_br[b2_before_br$OlinkID %in% overlapping_prots,])
 
@@ -230,9 +252,6 @@ npx_df <- bind_rows(b3_before_br[b3_before_br$OlinkID %in% overlapping_prots,],
 ###
 ### Run bridging
 ###
-
-
-
 overlap_samples_list <- list("DF1" = overlapping_samples,
                              "DF2" = overlapping_samples)
 
@@ -264,7 +283,7 @@ bridge_samples <- npx_df |>
   dplyr::filter(.data[["Assay"]] %in% adj_factor_outiers) |>
   dplyr::mutate(Assay_OID = .data[["Assay"]])
 
-# Generate violin plot for proteins with extreme adj factor
+  # Generate violin plot for proteins with extreme adj factor
 npx_df |>
   dplyr::filter( .data[["Assay"]] %in% adj_factor_outiers) |>
   dplyr::mutate(Assay_OID = .data[["Assay"]]) |>
@@ -294,7 +313,7 @@ npx_br_clean_log <- check_npx(df = npx_br_clean)
 ###
 
 # QC plot
-library("ggrepel") 
+
 olink_qc_plot(
   df = npx_br_clean,
   color_g = "Batch",
@@ -315,7 +334,6 @@ median_iqr_outliers <- c("B042_3", "B042_4", "B042_1", "B037_1", "S034_3")
 pca1 <- olink_pca_plot(
   df = npx_br_clean,
   color_g = "Type",
-  byPanel = TRUE,
   check_log = npx_br_clean_log, outlierDefY = 4, outlierDefX = 4,outlierLines = T
 )
 pca_data <-pca1$Explore_HT@data
@@ -324,7 +342,6 @@ outliers_after_br <- pca_data[pca_data$Outlier == 1, "SampleID"]
 pca2 <- olink_pca_plot(
   df = npx_br_clean[!npx_br_clean$SampleID %in% outliers_after_br,],
   color_g = "Type",
-  byPanel = TRUE,
   check_log = npx_br_clean_log, outlierDefY = 4, outlierDefX = 4,outlierLines = T
 )
 pca2_data <-pca2$Explore_HT@data
