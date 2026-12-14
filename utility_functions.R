@@ -138,8 +138,8 @@ gam_prot_pheno_adj_covar <- function(d_wide, pheno, prot, ph, covariates, scale 
     pheno$TP <- as.numeric(pheno$phase)
     pheno$phase <- NULL
     
-    #covariates$TP <- as.numeric(covariates$phase)
-    #covariates$phase <- NULL
+    covariates$TP <- as.numeric(covariates$phase)
+    covariates$phase <- NULL
   }
   
   if(! ("TP" %in% colnames(covariates) || "phase" %in% colnames(covariates)) ){

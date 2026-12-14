@@ -1,5 +1,5 @@
 my_colors <- c("#eddb6d", "#ed9f47", "#4b9aaf", "#3a6887")
-setwd("/Users/Dasha/work/Sardinia/W4H/olink/batch12")
+setwd("/Users/Dasha/work/Sardinia/W4H/olink/all_batches")
 source("/Users/Dasha/work/Sardinia/W4H/olink/scripts/utility_functions.R")
 
 library(ggplot2)
@@ -7,10 +7,10 @@ library(ggExtra)
 
 set.seed(123)
 
-out_basedir <- "results12/intensity_all_prots_220526/"
+out_basedir <- "results/results_121226/"
 
 # READ PROTEINS
-d_wide <- read.delim("data/olink_batch12.intensity.bridged_all_proteins_lod150_wide_rm_outliers_4sd.phase_avg.txt", as.is = T, check.names = F, sep = "\t")
+d_wide <- read.delim("data/per_phase/olink_all_batches.lod150_wide_rm_outliers_4sd.131126.phase_avg.txt.gz", as.is = T, check.names = F, sep = "\t")
 
 if (! "ID" %in% colnames(d_wide)){
   d_wide$ID <- gsub("_.*", "", d_wide$SampleID)
@@ -27,7 +27,7 @@ all_prots <- colnames(d_wide)[! colnames(d_wide) %in% c("SampleID", "ID", "TP","
 
 
 # READ COVARIATES
-covariates <- read.delim("results12/covariates_olink_batch12.phase_avg.txt", sep = "\t", check.names = F, as.is = T)
+covariates <- read.delim("data/per_phase/covariates_olink_all_batches.131126.phase_avg.txt.gz", sep = "\t", check.names = F, as.is = T)
 
 if (! "ID" %in% colnames(covariates)){
   covariates$ID <- gsub("_.*", "", covariates$SampleID)
@@ -35,8 +35,6 @@ if (! "ID" %in% colnames(covariates)){
   covariates <- covariates %>%
     dplyr::select(SampleID, ID, phase, everything())
 }
-covariates$phase <- relevel(factor(covariates$phase, levels = c("F", "O", "EL", "LL")), ref = "F")
-#covariates$TP <- as.numeric(covariates$phase)
 
 covariates[] <- lapply(covariates, function(col) {
   if (length(unique(col)) < 3) {
@@ -46,20 +44,22 @@ covariates[] <- lapply(covariates, function(col) {
   }
 })
 
+covariates$phase <- relevel(factor(covariates$phase, levels = c("F", "O", "EL", "LL")), ref = "F")
+covariates$from <- relevel(as.factor(covariates$from), ref = "Trieste")
+covariates$batch <- relevel(as.factor(covariates$batch), ref = "batch2")
+covariates$season <- relevel(as.factor(covariates$season), ref = "Winter")
 
-covariate_names <- c("Age","BMI","batch", "from", "storage_months")
-covariates$from <- relevel(as.factor(covariates$from), ref = "X")
+covariate_names <- c("Age","BMI","batch", "from", "storage_months", "season", "median_NPX")
 
 covariates_under30 <- covariates[covariates$Age <= 30, ]
 covariates_above30 <- covariates[covariates$Age > 30, ]
 
 # READ PHENOTYPES
-pheno <- read.delim("../../phenotypes/batch12/cleaned_phenotypes_251125_uniformed_adjusted.withHOMA.log_some.phase_avg.txt", as.is = T, check.names = F, sep = "\t")            
+pheno <- read.delim("../../phenotypes/all_batches/clean_phenotypes_phase_average_131126.fmt.txt", as.is = T, check.names = F, sep = "\t")            
 
-all_hormones <- c("PROG", "FSH", "17BES", "LH", "PRL")
+all_hormones <- c("PROG", "FSH", "BES", "LH", "PRL")
 all_phenos <- c("INS", "HOMA_B", "HOMA_IR", "GL", "AST", "ALT", "TRI", "COL", "HDL", "LDL")
 all_phenos_combined <- c(all_hormones, all_phenos)
-covariate_names_pheno <- c("from", "Age", "BMI")
 
 if (! "ID" %in% colnames(pheno)){
   pheno$ID <- gsub("_.*", "", pheno$SampleID)
@@ -69,8 +69,6 @@ if (! "ID" %in% colnames(pheno)){
 }
 
 pheno$phase <- relevel(factor(pheno$phase, levels = c("F", "O", "EL", "LL")), ref = "F")
-#pheno$TP <- as.numeric(pheno$phase)
-
 
 # RUN PROTEIN - HORMONE/PHENO ASSOCIATIONS IN 2 AGE SUBSETS
 
@@ -87,9 +85,9 @@ for (ph in all_hormones) {
   cat(ph, "\n")
   i = 1
   for (prot in all_prots){
-    #res_gam_u30 <- gam_prot_pheno_adj_covar(d_wide, pheno, prot, ph, covariates_under30, scale = T, adjust_timepoint = 'spline', anova_pval = F)
-    #res_gam_a30 <- gam_prot_pheno_adj_covar(d_wide, pheno, prot, ph, covariates_above30, scale = T, adjust_timepoint = 'spline', anova_pval = F)
-    #gam_res[cnt,] <- c(prot, ph, unlist(res_gam_u30), unlist(res_gam_a30))
+    res_gam_u30 <- gam_prot_pheno_adj_covar(d_wide, pheno, prot, ph, covariates_under30, scale = T, adjust_timepoint = 'spline', anova_pval = F)
+    res_gam_a30 <- gam_prot_pheno_adj_covar(d_wide, pheno, prot, ph, covariates_above30, scale = T, adjust_timepoint = 'spline', anova_pval = F)
+    gam_res[cnt,] <- c(prot, ph, unlist(res_gam_u30), unlist(res_gam_a30))
     
     res_lmm_u30 <- lmm_pheno_prot_adj_covar(d_wide, pheno, prot, ph, covariates_under30, scale = T, adjust_timepoint = 'cubic', report_singular = T)
     res_lmm_a30 <- lmm_pheno_prot_adj_covar(d_wide, pheno, prot, ph, covariates_above30, scale = T, adjust_timepoint = 'cubic', report_singular = T)
